@@ -1,0 +1,8 @@
+{
+  "projects": {
+    "default": "schooltest-b8ce2",
+    "prod": "malikschool-b4472"
+  },
+  "targets": {},
+  "etags": {}
+}
