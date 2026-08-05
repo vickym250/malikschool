@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { db } from '../firebase';
-import { doc, getDoc, updateDoc, setDoc, collection, getDocs, query, where, arrayUnion } from 'firebase/firestore';
-import { User, Loader2, Printer, PlusCircle, Trash2, Users, CheckCircle2, Calendar, UserMinus, UserCheck, Bus } from 'lucide-react';
+import { doc, getDoc, updateDoc, setDoc, collection, getDocs, query, where, arrayUnion, deleteField } from 'firebase/firestore';
+import { User, Loader2, Printer, PlusCircle, Trash2, Users, CheckCircle2, Calendar, UserMinus, UserCheck, Bus, Pencil, Check, X } from 'lucide-react';
 import FeesReceipt from '../component/Fess';
 import toast from "react-hot-toast";
 
@@ -30,6 +30,12 @@ const StudentBilling = () => {
   const [amountReceived, setAmountReceived] = useState("");
   const [discount, setDiscount] = useState(""); 
   const [paymentMode, setPaymentMode] = useState("Cash");
+
+  // --- MANUAL FEE EDIT STATE ---
+  const [editingItem, setEditingItem] = useState(null); // { studentId, feeKey }
+  const [editingTransport, setEditingTransport] = useState(null); // studentId
+  const [editingBalance, setEditingBalance] = useState(null); // studentId
+  const [savingField, setSavingField] = useState(false);
 
   const monthsList = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
 
@@ -184,6 +190,78 @@ const StudentBilling = () => {
     });
   };
 
+  // Permanently override a fee's per-month rate on the student's record (e.g. Tuition ₹500 -> ₹450, forever).
+  // Stored as students/{id}.customFeeRates.{feeKey}. Next time any month is selected, this rate is used automatically.
+  const saveItemRate = async (studentId, feeKey, enteredTotal, currentCount) => {
+    const totalNum = Number(enteredTotal);
+    if (enteredTotal === "" || isNaN(totalNum) || totalNum < 0) return toast.error("Sahi amount daalein!");
+    const newRate = currentCount > 0 ? totalNum / currentCount : totalNum;
+    setSavingField(true);
+    try {
+      await updateDoc(doc(db, "students", studentId), { [`customFeeRates.${feeKey}`]: newRate });
+      setFamilyMembers(prev => prev.map(s => s.id === studentId ? { ...s, customFeeRates: { ...(s.customFeeRates || {}), [feeKey]: newRate } } : s));
+      toast.success("Fee hamesha ke liye update ho gayi!");
+    } catch (e) {
+      console.error(e);
+      toast.error("Update failed!");
+    }
+    setSavingField(false);
+    setEditingItem(null);
+  };
+
+  // Remove a custom rate override, restoring the class's default fee_plans rate for this student
+  const clearItemOverride = async (studentId, feeKey) => {
+    setSavingField(true);
+    try {
+      await updateDoc(doc(db, "students", studentId), { [`customFeeRates.${feeKey}`]: deleteField() });
+      setFamilyMembers(prev => prev.map(s => {
+        if (s.id !== studentId) return s;
+        const rates = { ...(s.customFeeRates || {}) };
+        delete rates[feeKey];
+        return { ...s, customFeeRates: rates };
+      }));
+      toast.success("Default rate restore ho gaya!");
+    } catch (e) {
+      console.error(e);
+      toast.error("Update failed!");
+    }
+    setSavingField(false);
+  };
+
+  // Permanently update a student's monthly Transport Fee on their record
+  const saveTransportFee = async (studentId, value) => {
+    const newFee = Number(value || 0);
+    if (isNaN(newFee) || newFee < 0) return toast.error("Sahi amount daalein!");
+    setSavingField(true);
+    try {
+      await updateDoc(doc(db, "students", studentId), { transportFees: newFee });
+      setFamilyMembers(prev => prev.map(s => s.id === studentId ? { ...s, transportFees: newFee } : s));
+      toast.success("Transport fee update ho gayi!");
+    } catch (e) {
+      console.error(e);
+      toast.error("Update failed!");
+    }
+    setSavingField(false);
+    setEditingTransport(null);
+  };
+
+  // Permanently update a student's outstanding balance (currentBalance) on their record
+  const saveBalance = async (studentId, value) => {
+    const newBalance = Number(value || 0);
+    if (isNaN(newBalance)) return toast.error("Sahi amount daalein!");
+    setSavingField(true);
+    try {
+      await updateDoc(doc(db, "students", studentId), { currentBalance: newBalance });
+      setFamilyMembers(prev => prev.map(s => s.id === studentId ? { ...s, currentBalance: newBalance } : s));
+      toast.success("Balance update ho gaya!");
+    } catch (e) {
+      console.error(e);
+      toast.error("Update failed!");
+    }
+    setSavingField(false);
+    setEditingBalance(null);
+  };
+
   const billDetails = useMemo(() => {
     let totalOldBalance = 0;
     let studentWiseBreakdown = [];
@@ -196,10 +274,14 @@ const StudentBilling = () => {
       const studentSelected = selectedMonths[student.id] || [];
       const studentUnchecked = uncheckedItems[student.id] || [];
       const rates = feeRatesMap[student.className] || {};
+      const customRates = student.customFeeRates || {};
       
       let studentItems = [];
       Object.keys(rates).forEach(feeKey => {
-        const rate = Number(rates[feeKey]);
+        const planRate = Number(rates[feeKey]);
+        const customRate = customRates[feeKey];
+        const hasOverride = customRate !== undefined && customRate !== null;
+        const rate = hasOverride ? Number(customRate) : planRate;
         const schedule = feeSchedules.find(s => s.name.toLowerCase().trim() === feeKey.toLowerCase().trim());
         const count = studentSelected.filter(m => !schedule || !schedule.months || schedule.months.length === 0 || schedule.months.includes(m)).length;
         
@@ -210,7 +292,8 @@ const StudentBilling = () => {
             count, 
             total: rate * count, 
             feeKey,
-            isChecked: !studentUnchecked.includes(feeKey)
+            isChecked: !studentUnchecked.includes(feeKey),
+            isEdited: hasOverride
           });
         }
       });
@@ -451,14 +534,58 @@ const StudentBilling = () => {
                             {isMainStudent && <span className="bg-indigo-600 text-white text-[9px] px-2 py-0.5 rounded-full ml-2">PRIMARY</span>}
                         </span>
                         {/* Transport Badge */}
-                        {student.transportFees > 0 && (
-                            <span className="bg-amber-100 text-amber-700 text-[9px] font-black px-2 py-0.5 rounded-md flex items-center gap-1 w-fit mt-1">
-                                <Bus size={10}/> Transport: ₹{student.transportFees}/month
-                            </span>
+                        {editingTransport === student.id ? (
+                          <div className="flex items-center gap-1 mt-1">
+                            <input
+                              type="number"
+                              autoFocus
+                              defaultValue={student.transportFees || 0}
+                              onKeyDown={(e) => { if (e.key === 'Enter') saveTransportFee(student.id, e.target.value); if (e.key === 'Escape') setEditingTransport(null); }}
+                              className="w-20 text-[10px] font-bold border-2 border-amber-300 rounded-md px-1 py-0.5 outline-none focus:border-amber-500"
+                            />
+                            <button type="button" onMouseDown={(e) => saveTransportFee(student.id, e.currentTarget.previousSibling.value)} className="text-emerald-600"><Check size={13}/></button>
+                            <button type="button" onMouseDown={() => setEditingTransport(null)} className="text-slate-400"><X size={13}/></button>
+                          </div>
+                        ) : student.transportFees > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => setEditingTransport(student.id)}
+                              className="bg-amber-100 text-amber-700 text-[9px] font-black px-2 py-0.5 rounded-md flex items-center gap-1 w-fit mt-1 hover:bg-amber-200"
+                            >
+                                <Bus size={10}/> Transport: ₹{student.transportFees}/month <Pencil size={9}/>
+                            </button>
+                        ) : (
+                            <button
+                              type="button"
+                              onClick={() => setEditingTransport(student.id)}
+                              className="text-slate-400 text-[9px] font-black px-2 py-0.5 rounded-md flex items-center gap-1 w-fit mt-1 border border-dashed border-slate-300 hover:bg-slate-50"
+                            >
+                                <Bus size={10}/> + Add Transport Fee
+                            </button>
                         )}
                     </div>
                 </div>
-                <span className="text-[11px] font-black text-red-500 underline decoration-2">DUE: ₹{student.currentBalance || 0}</span>
+                {editingBalance === student.id ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      autoFocus
+                      defaultValue={student.currentBalance || 0}
+                      onKeyDown={(e) => { if (e.key === 'Enter') saveBalance(student.id, e.target.value); if (e.key === 'Escape') setEditingBalance(null); }}
+                      className="w-24 text-[11px] font-black border-2 border-red-300 rounded-lg px-2 py-1 outline-none focus:border-red-500"
+                    />
+                    <button type="button" onMouseDown={(e) => saveBalance(student.id, e.currentTarget.previousSibling.value)} className="text-emerald-600"><Check size={16}/></button>
+                    <button type="button" onMouseDown={() => setEditingBalance(null)} className="text-slate-400"><X size={16}/></button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingBalance(student.id)}
+                    className="text-[11px] font-black text-red-500 underline decoration-2 flex items-center gap-1 hover:bg-red-50 px-2 py-1 rounded-lg"
+                  >
+                    DUE: ₹{student.currentBalance || 0} <Pencil size={11}/>
+                  </button>
+                )}
               </div>
               
               {!isExcluded ? (
@@ -494,7 +621,35 @@ const StudentBilling = () => {
                                 {item.feeKey === "TransportFees" ? <Bus size={14} className="text-indigo-500" /> : null}
                                 {item.name}
                             </td>
-                            <td className="p-3 text-right font-mono font-black text-slate-900">₹{item.total}</td>
+                            <td className="p-3 text-right font-mono font-black text-slate-900">
+                                {editingItem?.studentId === student.id && editingItem?.feeKey === item.feeKey ? (
+                                    <div className="flex items-center gap-1 justify-end">
+                                        <input
+                                            type="number"
+                                            autoFocus
+                                            defaultValue={item.total}
+                                            disabled={savingField}
+                                            onKeyDown={(e) => { if (e.key === 'Enter') saveItemRate(student.id, item.feeKey, e.target.value, item.count); if (e.key === 'Escape') setEditingItem(null); }}
+                                            className="w-20 text-right border-2 border-indigo-300 rounded-md px-1 py-0.5 outline-none focus:border-indigo-500 font-mono"
+                                        />
+                                        <button type="button" disabled={savingField} onMouseDown={(e) => saveItemRate(student.id, item.feeKey, e.currentTarget.previousSibling.value, item.count)} className="text-emerald-600"><Check size={14}/></button>
+                                        <button type="button" onMouseDown={() => setEditingItem(null)} className="text-slate-400"><X size={14}/></button>
+                                    </div>
+                                ) : (
+                                    <div className="flex items-center justify-end gap-2">
+                                        {item.isEdited && (
+                                            <button type="button" title="Reset to default rate" onClick={() => clearItemOverride(student.id, item.feeKey)} className="text-slate-300 hover:text-red-500"><X size={12}/></button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditingItem({ studentId: student.id, feeKey: item.feeKey })}
+                                            className={`flex items-center gap-1 hover:bg-indigo-50 px-2 py-1 rounded-lg ${item.isEdited ? 'text-amber-600' : ''}`}
+                                        >
+                                            ₹{item.total} <Pencil size={11} className="opacity-50"/>
+                                        </button>
+                                    </div>
+                                )}
+                            </td>
                         </tr>
                         ))}
                     </tbody>
