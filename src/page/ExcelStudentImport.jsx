@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect } from "react";
 import * as XLSX from "xlsx";
 
@@ -12,7 +11,8 @@ import {
   doc,
   arrayUnion,
   serverTimestamp,
-  getDoc
+  getDoc,
+  writeBatch
 } from "firebase/firestore";
 
 import { db } from "../firebase";
@@ -79,6 +79,32 @@ export default function BulkStudentImport() {
     return obj;
   };
 
+  // ✅ FIX: "class 12", "Class 12", "12", "12th" -> "12th"
+  const normalizeClass = (value) => {
+    const s = String(value || "").trim();
+    if (!s) return "12th";
+
+    const m = s.match(/\d+/);
+    if (!m) return s.replace(/^class\s*/i, "").trim() || "12th";
+
+    const n = parseInt(m[0], 10);
+    const last2 = n % 100;
+    const suffix =
+      last2 >= 11 && last2 <= 13
+        ? "th"
+        : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
+
+    return `${n}${suffix}`;
+  };
+
+  // ✅ FIX: Excel Date object -> "YYYY-MM-DD" string
+  const toDateString = (v) => {
+    if (v instanceof Date && !isNaN(v)) {
+      return v.toISOString().slice(0, 10);
+    }
+    return String(v || "").trim();
+  };
+
   // EXCEL IMPORT
   const handleFileUpload = async (e) => {
 
@@ -89,9 +115,10 @@ export default function BulkStudentImport() {
 
     try {
 
+      // ✅ FIX: type "array" is required for ArrayBuffer
       const workbook = XLSX.read(
         await file.arrayBuffer(),
-        { cellDates: true }
+        { type: "array", cellDates: true }
       );
 
       const sheet = workbook.Sheets[
@@ -100,7 +127,7 @@ export default function BulkStudentImport() {
 
       const rawData = XLSX.utils.sheet_to_json(
         sheet,
-        { defval: "" }
+        { defval: "", blankrows: false }
       );
 
       if (!rawData.length) {
@@ -115,30 +142,36 @@ export default function BulkStudentImport() {
           .toLowerCase()
           .replace(/[\s_-]+/g, "");
 
-      const excelData = rawData.map((original) => {
+      const excelData = rawData
+        .map((original) => {
 
-        const row = {};
+          const row = {};
 
-        Object.keys(original).forEach((key) => {
-          row[normalize(key)] = original[key];
-        });
+          Object.keys(original).forEach((key) => {
+            row[normalize(key)] = original[key];
+          });
 
-        return {
-          name: row.studentname || row.name || "",
-          fatherName: row.fathername || "",
-          motherName: row.mothername || "",
-          className: String(
-            row.class || row.classname || "12th"
-          ).trim(),
-          phone: String(row.phone || row.mobile || "").trim(),
-          address: row.address || "",
-          gender: row.gender || "",
-          dob: row.dob || "",
-          category: row.category || "",
-          aadhaar: row.aadhaar || "",
-          session: row.session || "2025-26"
-        };
-      });
+          return {
+            name: String(row.studentname || row.name || "").trim(),
+            fatherName: String(row.fathername || "").trim(),
+            motherName: String(row.mothername || "").trim(),
+            className: normalizeClass(row.class || row.classname),
+            phone: String(row.phone || row.mobile || "").trim(),
+            address: String(row.address || "").trim(),
+            gender: String(row.gender || "").trim(),
+            dob: toDateString(row.dob),
+            category: String(row.category || "").trim(),
+            aadhaar: String(row.aadhaar || "").trim(),
+            session: String(row.session || "2025-26").trim()
+          };
+        })
+        // completely empty rows skip
+        .filter(r => r.name || r.fatherName);
+
+      if (!excelData.length) {
+        alert("Excel me koi valid row nahi mili");
+        return;
+      }
 
       const invalid = excelData.filter(
         r => !r.name || !r.fatherName
@@ -181,8 +214,9 @@ export default function BulkStudentImport() {
         regTracker[session] = max;
       }
 
-      // ROLL TRACKER
+      // ROLL TRACKER + EXISTING STUDENTS (duplicate check)
       const rollTracker = {};
+      const existingKeys = new Set();
 
       for (const cls of classes) {
 
@@ -201,8 +235,20 @@ export default function BulkStudentImport() {
           let max = 0;
 
           snap.forEach(d => {
-            const n = parseInt(d.data().rollNumber);
+            const data = d.data();
+            const n = parseInt(data.rollNumber);
             if (!isNaN(n) && n > max) max = n;
+
+            if (!data.deletedAt) {
+              existingKeys.add(
+                [
+                  data.name,
+                  data.fatherName,
+                  cls,
+                  session
+                ].map(x => String(x || "").trim().toLowerCase()).join("|")
+              );
+            }
           });
 
           rollTracker[cls][session] = max;
@@ -211,6 +257,8 @@ export default function BulkStudentImport() {
 
       let success = 0;
       let failed = 0;
+      let skipped = 0;
+      const errors = [];
 
       // IMPORT
       for (const row of excelData) {
@@ -220,91 +268,94 @@ export default function BulkStudentImport() {
           const session = row.session;
           const className = row.className;
 
-          regTracker[session] =
-            (regTracker[session] || 1000) + 1;
+          // ✅ already imported student -> skip (no duplicates on re-run)
+          const key = [row.name, row.fatherName, className, session]
+            .map(x => x.toLowerCase()).join("|");
 
-          rollTracker[className][session] =
-            (rollTracker[className][session] || 0) + 1;
+          if (existingKeys.has(key)) {
+            skipped++;
+            continue;
+          }
 
-          const regNo = String(regTracker[session]);
+          const regNo = String(regTracker[session] + 1);
           const rollNumber = String(
-            rollTracker[className][session]
+            rollTracker[className][session] + 1
           );
 
-          // CREATE SEPARATE PARENT RECORD
-          // Mobile will be added later
-          const parentDoc = await addDoc(
-            collection(db, "parents"),
-            {
-              fatherName: row.fatherName,
-              motherName: row.motherName,
-              phone: "",
-              address: row.address,
-              students: [],
-              fcmTokens: [],
-              mergedInto: null,
-              createdAt: serverTimestamp()
-            }
-          );
+          // ✅ Parent + Student ek saath (atomic) — adhura data nahi bachega
+          const parentRef = doc(collection(db, "parents"));
+          const studentRef = doc(collection(db, "students"));
 
-          const parentId = parentDoc.id;
+          const batch = writeBatch(db);
 
-          // CREATE STUDENT
-          const studentDoc = await addDoc(
-            collection(db, "students"),
-            {
-              name: row.name,
-              className,
-              rollNumber,
-              regNo,
-              phone: "",
-              fatherName: row.fatherName,
-              motherName: row.motherName,
-              address: row.address,
-              aadhaar: row.aadhaar,
-              gender: row.gender,
-              category: row.category,
-              dob: row.dob,
-              session,
-              admissionDate: "",
-              transportId: "",
-              transportFees: 0,
-              isTransferStudent: false,
-              pnrNumber: "",
-              photoURL: "",
-              parentId,
-              subjects: subjectMapping[className] || [],
-              attendance: createAttendance(),
-              fees: createFeesStructure(session),
-              currentBalance: 0,
-              docAadhaar: false,
-              docMarksheet: false,
-              docTC: false,
-              docPhoto: false,
-              fcmTokens: [],
-              deletedAt: null,
-              createdAt: serverTimestamp()
-            }
-          );
+          batch.set(parentRef, {
+            fatherName: row.fatherName,
+            motherName: row.motherName,
+            phone: "",
+            address: row.address,
+            students: [studentRef.id],
+            fcmTokens: [],
+            mergedInto: null,
+            createdAt: serverTimestamp()
+          });
 
-          // LINK STUDENT TO PARENT
-          await updateDoc(
-            doc(db, "parents", parentId),
-            {
-              students: arrayUnion(studentDoc.id)
-            }
-          );
+          batch.set(studentRef, {
+            name: row.name,
+            className,
+            rollNumber,
+            regNo,
+            phone: "",
+            fatherName: row.fatherName,
+            motherName: row.motherName,
+            address: row.address,
+            aadhaar: row.aadhaar,
+            gender: row.gender,
+            category: row.category,
+            dob: row.dob,
+            session,
+            admissionDate: "",
+            transportId: "",
+            transportFees: 0,
+            isTransferStudent: false,
+            pnrNumber: "",
+            photoURL: "",
+            parentId: parentRef.id,
+            subjects: subjectMapping[className] || [],
+            attendance: createAttendance(),
+            fees: createFeesStructure(session),
+            currentBalance: 0,
+            docAadhaar: false,
+            docMarksheet: false,
+            docTC: false,
+            docPhoto: false,
+            fcmTokens: [],
+            deletedAt: null,
+            createdAt: serverTimestamp()
+          });
+
+          await batch.commit();
+
+          // counters tabhi badhao jab save ho jaye
+          regTracker[session] += 1;
+          rollTracker[className][session] += 1;
+          existingKeys.add(key);
 
           success++;
 
         } catch (error) {
           failed++;
+          errors.push(`${row.name}: ${error.code || error.message}`);
           console.error("Import Error:", row.name, error);
         }
       }
 
       alert(
-        `Import Completed\nTotal: ${excelData.length}\nSuccess: ${success}\nFailed: ${failed}`
+        `Import Completed\n` +
+        `Total: ${excelData.length}\n` +
+        `Success: ${success}\n` +
+        `Skipped (already exist): ${skipped}\n` +
+        `Failed: ${failed}` +
+        (errors.length ? `\n\nErrors:\n${errors.slice(0, 5).join("\n")}` : "")
       );
 
     } catch (error) {
@@ -335,7 +386,7 @@ export default function BulkStudentImport() {
       }
 
       // CURRENT STUDENT
-      const studentRef = doc(db, "students", studentId);
+      const studentRef = doc(db, "students", studentId.trim());
       const studentSnap = await getDoc(studentRef);
 
       if (!studentSnap.exists()) {
@@ -359,8 +410,6 @@ export default function BulkStudentImport() {
 
       const studentSnapAll = await getDocs(studentQuery);
 
-      // FILTER SAME SCHOOL SESSION IS NOT REQUIRED:
-      // Parent may have children in different classes/sessions.
       const children = studentSnapAll.docs.filter(d => {
         const data = d.data();
 
@@ -375,9 +424,6 @@ export default function BulkStudentImport() {
         throw new Error("Children nahi mile");
       }
 
-      // IMPORTANT:
-      // Father name alone can match unrelated families.
-      // Check the displayed children before confirming linking.
       const names = children.map(
         d => d.data().name
       );
@@ -401,7 +447,6 @@ export default function BulkStudentImport() {
 
       let parentId = null;
 
-      // Use existing parent with same phone if found
       if (!phoneSnap.empty) {
 
         const validParent = phoneSnap.docs.find(
@@ -413,12 +458,10 @@ export default function BulkStudentImport() {
         }
       }
 
-      // If no parent with phone, reuse current student parent
       if (!parentId) {
         parentId = current.parentId || null;
       }
 
-      // CREATE PARENT IF NEEDED
       if (!parentId) {
 
         const newParent = await addDoc(
@@ -520,7 +563,7 @@ export default function BulkStudentImport() {
         </h2>
 
         <p className="text-sm text-gray-500 mb-3">
-          Excel Columns: Student Name, Father Name, Class
+          Excel Columns: Student Name, Father Name, Class, Session
         </p>
 
         <input
