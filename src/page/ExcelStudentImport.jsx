@@ -79,24 +79,6 @@ export default function BulkStudentImport() {
     return obj;
   };
 
-  // ✅ FIX: "class 12", "Class 12", "12", "12th" -> "12th"
-  const normalizeClass = (value) => {
-    const s = String(value || "").trim();
-    if (!s) return "12th";
-
-    const m = s.match(/\d+/);
-    if (!m) return s.replace(/^class\s*/i, "").trim() || "12th";
-
-    const n = parseInt(m[0], 10);
-    const last2 = n % 100;
-    const suffix =
-      last2 >= 11 && last2 <= 13
-        ? "th"
-        : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
-
-    return `${n}${suffix}`;
-  };
-
   // ✅ FIX: Excel Date object -> "YYYY-MM-DD" string
   const toDateString = (v) => {
     if (v instanceof Date && !isNaN(v)) {
@@ -155,7 +137,8 @@ export default function BulkStudentImport() {
             name: String(row.studentname || row.name || "").trim(),
             fatherName: String(row.fathername || "").trim(),
             motherName: String(row.mothername || "").trim(),
-            className: normalizeClass(row.class || row.classname),
+            // Excel me jaisa likha hai (e.g. "class 12") waisa hi import hoga
+            className: String(row.class || row.classname || "").trim() || "12th",
             phone: String(row.phone || row.mobile || "").trim(),
             address: String(row.address || "").trim(),
             gender: String(row.gender || "").trim(),
