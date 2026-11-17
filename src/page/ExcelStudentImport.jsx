@@ -79,6 +79,25 @@ export default function BulkStudentImport() {
     return obj;
   };
 
+  // "class 12", "CLASS 12", "12" -> "Class 12"
+  const formatClass = (value) => {
+    const s = String(value || "").trim().replace(/\s+/g, " ");
+    if (!s) return "Class 12";
+    const m = s.match(/^class\s*(.*)$/i);
+    if (m && m[1]) return `Class ${m[1]}`;
+    if (/^\d+$/.test(s)) return `Class ${s}`;
+    return s;
+  };
+
+  // subjectMapping me class ka naam case-insensitive match
+  const getSubjects = (className) => {
+    if (subjectMapping[className]) return subjectMapping[className];
+    const key = Object.keys(subjectMapping).find(
+      k => k.trim().toLowerCase() === className.trim().toLowerCase()
+    );
+    return key ? subjectMapping[key] : [];
+  };
+
   // ✅ FIX: Excel Date object -> "YYYY-MM-DD" string
   const toDateString = (v) => {
     if (v instanceof Date && !isNaN(v)) {
@@ -137,8 +156,7 @@ export default function BulkStudentImport() {
             name: String(row.studentname || row.name || "").trim(),
             fatherName: String(row.fathername || "").trim(),
             motherName: String(row.mothername || "").trim(),
-            // Excel me jaisa likha hai (e.g. "class 12") waisa hi import hoga
-            className: String(row.class || row.classname || "").trim() || "12th",
+            className: formatClass(row.class || row.classname),
             phone: String(row.phone || row.mobile || "").trim(),
             address: String(row.address || "").trim(),
             gender: String(row.gender || "").trim(),
@@ -303,7 +321,7 @@ export default function BulkStudentImport() {
             pnrNumber: "",
             photoURL: "",
             parentId: parentRef.id,
-            subjects: subjectMapping[className] || [],
+            subjects: getSubjects(className),
             attendance: createAttendance(),
             fees: createFeesStructure(session),
             currentBalance: 0,
