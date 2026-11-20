@@ -189,7 +189,8 @@ export default function AddStudent({ close, editData }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (loading) return;
-    if (form.phone.length !== 10) return alert("Enter valid 10-digit phone");
+    // Phone optional: khali chhod sakte ho, par bhara ho to 10 digit ka hona chahiye
+    if (form.phone && form.phone.length !== 10) return alert("Enter valid 10-digit phone");
     setLoading(true);
     try {
       let downloadURL = form.photoURL;
@@ -320,11 +321,11 @@ export default function AddStudent({ close, editData }) {
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[10px] font-bold text-gray-400 uppercase">{t.name}</label>
-                <input name="name" value={form.name} onChange={handleChange} placeholder="Full Name" className="border-2 p-2.5 rounded-xl font-bold outline-none" required />
+                <input name="name" value={form.name} onChange={handleChange} placeholder="Full Name" className="border-2 p-2.5 rounded-xl font-bold outline-none" />
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[10px] font-bold text-gray-400 uppercase">Class</label>
-                <select name="className" value={form.className} onChange={handleChange} className="border-2 p-2.5 rounded-xl font-black text-blue-800 outline-none" required>
+                <select name="className" value={form.className} onChange={handleChange} className="border-2 p-2.5 rounded-xl font-black text-blue-800 outline-none">
                   <option value="">-- Choose Class --</option>
                   {availableClasses.map(cls => <option key={cls} value={cls}>{cls}</option>)}
                 </select>
@@ -409,11 +410,11 @@ export default function AddStudent({ close, editData }) {
                 )}
               </div>
               <div className="grid md:grid-cols-2 gap-4">
-                <input name="fatherName" value={form.fatherName} onChange={handleChange} placeholder="Father's Name" className="border-2 p-2.5 rounded-xl outline-none font-bold" required />
-                <input name="phone" value={form.phone} onChange={handleChange} placeholder="Mobile No." className="border-2 p-2.5 rounded-xl font-black text-blue-700 outline-none" required maxLength="10" />
-                <input name="motherName" value={form.motherName} onChange={handleChange} placeholder="Mother's Name" className="border-2 p-2.5 rounded-xl outline-none font-bold" required />
+                <input name="fatherName" value={form.fatherName} onChange={handleChange} placeholder="Father's Name" className="border-2 p-2.5 rounded-xl outline-none font-bold" />
+                <input name="phone" value={form.phone} onChange={handleChange} placeholder="Mobile No." className="border-2 p-2.5 rounded-xl font-black text-blue-700 outline-none" maxLength="10" />
+                <input name="motherName" value={form.motherName} onChange={handleChange} placeholder="Mother's Name" className="border-2 p-2.5 rounded-xl outline-none font-bold" />
               </div>
-              <textarea name="address" value={form.address} onChange={handleChange} placeholder="Address" className="w-full border-2 p-2.5 rounded-xl h-20 outline-none resize-none font-medium" required />
+              <textarea name="address" value={form.address} onChange={handleChange} placeholder="Address" className="w-full border-2 p-2.5 rounded-xl h-20 outline-none resize-none font-medium" />
             </section>
 
             <button type="submit" disabled={loading} className="w-full py-4 bg-blue-700 text-white rounded-2xl font-black shadow-xl uppercase tracking-widest hover:bg-blue-800 transition-all">
