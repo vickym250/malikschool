@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { db } from '../firebase'; 
 import { 
   doc, setDoc, getDoc, onSnapshot, collection, 
@@ -19,6 +19,8 @@ const ExamTimetable = () => {
 
   const [startClass, setStartClass] = useState("");
   const [endClass, setEndClass] = useState("");
+
+  const fileInputRef = useRef(null); // 👈 CSV upload ke liye hidden input
 
   // --- Global Timing States ---
   const [timings, setTimings] = useState({
@@ -179,6 +181,124 @@ const ExamTimetable = () => {
     setLoading(false);
   };
 
+  // 📤 Plain JS CSV parser (koi library nahi chahiye)
+  // Handles quoted fields ("...") aur unke andar commas / escaped quotes ("")
+  const parseCSVText = (text) => {
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+
+    // Normalize line endings
+    const cleanText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+    for (let i = 0; i < cleanText.length; i++) {
+      const char = cleanText[i];
+      const nextChar = cleanText[i + 1];
+
+      if (inQuotes) {
+        if (char === '"' && nextChar === '"') { field += '"'; i++; }
+        else if (char === '"') { inQuotes = false; }
+        else { field += char; }
+      } else {
+        if (char === '"') inQuotes = true;
+        else if (char === ',') { row.push(field); field = ''; }
+        else if (char === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+        else { field += char; }
+      }
+    }
+    if (field.length > 0 || row.length > 0) { row.push(field); rows.push(row); }
+
+    const nonEmptyRows = rows.filter(r => r.some(cell => cell.trim() !== ''));
+    if (nonEmptyRows.length === 0) return [];
+
+    const headers = nonEmptyRows[0].map(h => h.trim());
+    return nonEmptyRows.slice(1).map(r => {
+      const obj = {};
+      headers.forEach((h, idx) => { obj[h] = (r[idx] || '').trim(); });
+      return obj;
+    });
+  };
+
+  // 📤 CSV Upload: file choose hote hi plain JS se parse karo
+  const handleCSVImport = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const parsedRows = parseCSVText(evt.target.result);
+        importCSVData(parsedRows);
+      } catch (err) {
+        alert("CSV parse error: " + err.message);
+      }
+    };
+    reader.onerror = () => alert("File read error!");
+    reader.readAsText(file);
+
+    e.target.value = ''; // reset, taaki same file dobara bhi upload ho sake
+  };
+
+  // Expected CSV columns: Class, Date (YYYY-MM-DD), Day (optional), Session1, Session2, Holiday (TRUE/FALSE)
+  const importCSVData = async (rows) => {
+    if (!rows || rows.length === 0) return alert("CSV khali hai ya format galat hai!");
+
+    const grouped = {};
+    rows.forEach((row) => {
+      const cls = (row.Class || '').trim();
+      const rawDate = (row.Date || '').trim();
+      if (!cls || !rawDate) return; // skip incomplete rows
+
+      const isHol = String(row.Holiday || '').trim().toUpperCase() === 'TRUE';
+      const dayName = (row.Day || '').trim() ||
+        new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(new Date(rawDate));
+
+      const entry = {
+        date: rawDate,
+        day: dayName,
+        subject: isHol ? "OFF / GAP" : ((row.Session1 || '').trim() || "---"),
+        subject2: isHol ? "OFF / GAP" : ((row.Session2 || '').trim() || "---"),
+        isHoliday: isHol,
+        id: Date.now() + Math.random()
+      };
+
+      if (!grouped[cls]) grouped[cls] = [];
+      grouped[cls].push(entry);
+    });
+
+    const classNames = Object.keys(grouped);
+    if (classNames.length === 0) {
+      return alert("CSV mein 'Class' ya 'Date' column sahi format mein nahi mila!");
+    }
+
+    const confirmImport = window.confirm(
+      `${classNames.length} classes (${classNames.join(', ')}) ke liye "${selectedExam}" schedule import hoga. Pakka?`
+    );
+    if (!confirmImport) return;
+
+    setLoading(true);
+    try {
+      const batch = writeBatch(db);
+      classNames.forEach((cls) => {
+        const sortedEntries = grouped[cls].sort((a, b) => new Date(a.date) - new Date(b.date));
+        const docRef = doc(db, "Timetables", cls);
+        batch.set(docRef, { [selectedExam]: sortedEntries, timings }, { merge: true });
+      });
+      await batch.commit();
+
+      // Agar currently selected class bhi CSV mein thi, table turant refresh kar do
+      if (grouped[selectedClass]) {
+        setExams(grouped[selectedClass].sort((a, b) => new Date(a.date) - new Date(b.date)));
+      }
+
+      alert(`✅ Imported for ${classNames.length} classes!`);
+    } catch (err) {
+      alert("Import fail: " + err.message);
+    }
+    setLoading(false);
+  };
+
   return (
     <div className="min-h-screen bg-[#f8fafc] p-4 md:p-10 text-slate-800 uppercase italic">
       {fetching && <div className="fixed inset-0 z-[100] flex items-center justify-center bg-white/80 backdrop-blur-md font-black text-indigo-600 animate-pulse tracking-widest text-xl">LOADING DATA...</div>}
@@ -253,6 +373,23 @@ const ExamTimetable = () => {
               )}
               <button type="submit" className="w-full p-5 bg-indigo-600 text-white rounded-2xl font-black tracking-widest shadow-lg hover:shadow-indigo-200 active:scale-95 transition-all">ADD TO LIST</button>
             </form>
+
+            {/* --- CSV Upload --- */}
+            <div className="mt-6 pt-6 border-t border-dashed border-slate-200">
+              <h3 className="text-xs font-black mb-3 text-violet-900 tracking-widest underline decoration-2 underline-offset-4">Or Import CSV</h3>
+              <p className="text-[9px] font-bold text-slate-400 normal-case not-italic mb-3">
+                Columns: Class, Date (YYYY-MM-DD), Day, Session1, Session2, Holiday (TRUE/FALSE). Sabhi classes ek hi file mein ho sakti hain.
+              </p>
+              <input type="file" accept=".csv" ref={fileInputRef} onChange={handleCSVImport} className="hidden" />
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => fileInputRef.current.click()}
+                className="w-full p-4 bg-violet-700 text-white rounded-2xl font-black tracking-widest shadow-lg hover:bg-violet-900 active:scale-95 transition-all"
+              >
+                {loading ? "IMPORTING..." : "📤 UPLOAD CSV & IMPORT"}
+              </button>
+            </div>
           </div>
 
           {/* --- Right Column: Table View --- */}
